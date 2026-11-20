@@ -42,6 +42,14 @@ service cloud.firestore {
       let ev = eventDoc(eventId);
       return ev.status == 'open' && (ev.deadline == null || request.time < ev.deadline);
     }
+    // 「只能選主辦提供的選項」開關；舊活動沒有這個欄位，視為 false
+    function isLocked(eventId) {
+      return eventDoc(eventId).get('lockOptions', false) == true;
+    }
+    // 軟刪除（status == 'deleted'）的活動只有管理者還看得到，其他人（含知道代碼的人）一律讀不到
+    function canView(eventId) {
+      return eventDoc(eventId).status != 'deleted' || isAdmin(eventId);
+    }
     function isParticipant(eventId) {
       return signedIn() &&
         exists(/databases/$(db)/documents/events/$(eventId)/participants/$(request.auth.uid));
@@ -51,7 +59,8 @@ service cloud.firestore {
     match /events/{eventId} {
       // 公開欄位：title/type/description/status/deadline/confirmedDateId/confirmedPlaceId/ownerUid/createdAt
       // 不含任何 Email。任何人（含匿名）可讀，比照原設計允許免登入查看投票頁。
-      allow get: if true;
+      // resource == null：活動不存在時要能回「不存在」（建立活動前會先檢查代碼有沒有被用過）
+      allow get: if resource == null || resource.data.status != 'deleted' || isAdmin(eventId);
       // 「我的揪咖紀錄」用 .where('ownerUid','==',uid) 或 .where('coAdminUids','array-contains',uid) 查詢，
       // 這兩個欄位是 uid 不是 email，不算隱私外洩。Firestore 對 list/query 一樣是逐份候選文件套用這條規則，
       // 只要結果集裡任何一份文件不滿足就整個查詢被拒——只要查詢本身有用同一個欄位做等式/array-contains 過濾，
@@ -67,13 +76,15 @@ service cloud.firestore {
         request.resource.data.description is string && request.resource.data.description.size() <= 500 &&
         (request.resource.data.deadline == null || request.resource.data.deadline is timestamp) &&
         request.resource.data.coAdminUids == [] &&
+        request.resource.data.createdAt == request.time &&
         request.resource.data.confirmedDateId == '' && request.resource.data.confirmedPlaceId == '' &&
+        (!('lockOptions' in request.resource.data) || request.resource.data.lockOptions is bool) &&
         request.resource.data.keys().hasAll(
           ['title','type','description','status','deadline','confirmedDateId','confirmedPlaceId',
            'ownerUid','coAdminUids','createdAt']) &&
         request.resource.data.keys().hasOnly(
           ['title','type','description','status','deadline','confirmedDateId','confirmedPlaceId',
-           'ownerUid','coAdminUids','createdAt']);
+           'ownerUid','coAdminUids','createdAt','lockOptions']);
 
       // 主揪可以改任何活動設定欄位。
       // 次管理者例外：只能把「自己的 uid」加進 coAdminUids（第一次登入時自我登記用，
@@ -91,16 +102,22 @@ service cloud.firestore {
           (request.resource.data.deadline == null || request.resource.data.deadline is timestamp) &&
           request.resource.data.confirmedDateId is string && request.resource.data.confirmedPlaceId is string &&
           request.resource.data.coAdminUids is list &&
+          (!('lockOptions' in request.resource.data) || request.resource.data.lockOptions is bool) &&
           request.resource.data.keys().hasAll(
             ['title','type','description','status','deadline','confirmedDateId','confirmedPlaceId',
              'ownerUid','coAdminUids','createdAt']) &&
           request.resource.data.keys().hasOnly(
             ['title','type','description','status','deadline','confirmedDateId','confirmedPlaceId',
-             'ownerUid','coAdminUids','createdAt'])) ||
+             'ownerUid','coAdminUids','createdAt','lockOptions'])) ||
         (isCoAdmin(eventId) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['coAdminUids']) &&
           !(request.auth.uid in resource.data.coAdminUids) &&
-          request.resource.data.coAdminUids == resource.data.coAdminUids.concat([request.auth.uid]));
+          request.resource.data.coAdminUids == resource.data.coAdminUids.concat([request.auth.uid])) ||
+        // 建立活動途中失敗、roles 還沒寫入時，建立者仍要能把這場半成品標成刪除（此時 isOwner 因為讀不到 roles 一定是 false）
+        (signedIn() && resource.data.ownerUid == request.auth.uid &&
+          !exists(/databases/$(db)/documents/events/$(eventId)/private/roles) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          request.resource.data.status == 'deleted');
 
       allow delete: if false; // 一律軟刪（把 status 設為 deleted），不做硬刪除
 
@@ -117,10 +134,11 @@ service cloud.firestore {
 
       // ---- 選項（日期/地點候選）----
       match /options/{optionId} {
-        allow read: if true;
+        allow read: if canView(eventId);
         allow create: if signedIn() && isParticipant(eventId) &&
-          (isVotingOpen(eventId) || isAdmin(eventId)) &&
+          (isAdmin(eventId) || (isVotingOpen(eventId) && !isLocked(eventId))) &&
           request.resource.data.createdByUid == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
           request.resource.data.isDeleted == false &&
           request.resource.data.optionType in ['date','place'] &&
           request.resource.data.date is string && request.resource.data.date.size() <= 10 &&
@@ -140,10 +158,11 @@ service cloud.firestore {
 
       // ---- 投票：doc id = uid，一人一份，直接覆寫 ----
       match /votes/{uid} {
-        allow read: if true;
+        allow read: if canView(eventId);
         allow write: if signedIn() && request.auth.uid == uid && isParticipant(eventId) &&
           isVotingOpen(eventId) &&
           request.resource.data.optionIds is list && request.resource.data.optionIds.size() <= 100 &&
+          request.resource.data.votedAt == request.time &&
           request.resource.data.keys().hasOnly(['optionIds','votedAt']);
         // 撤票一樣要投票還開著才能做，避免截止後仍可改變「全員 OK」等統計判定
         allow delete: if signedIn() && request.auth.uid == uid && isVotingOpen(eventId);
@@ -151,13 +170,14 @@ service cloud.firestore {
 
       // ---- 留言 ----
       match /comments/{commentId} {
-        allow read: if true;
+        allow read: if canView(eventId);
         allow create: if signedIn() && isParticipant(eventId) && isVotingOpen(eventId) &&
           request.resource.data.uid == request.auth.uid &&
           request.resource.data.content is string && request.resource.data.content.size() > 0 &&
           request.resource.data.content.size() <= 500 &&
           request.resource.data.optionId is string && request.resource.data.optionId.size() <= 40 &&
           request.resource.data.isDeleted == false &&
+          request.resource.data.createdAt == request.time &&
           request.resource.data.keys().hasOnly(['uid','optionId','content','createdAt','isDeleted']);
         // 軟刪除：僅管理者（留言者本人不可刪，避免滅證，比照原設計）
         allow update: if isAdmin(eventId) &&
@@ -168,14 +188,26 @@ service cloud.firestore {
 
       // ---- 參與者：公開部分（暱稱），不含 Email ----
       match /participants/{uid} {
-        allow read: if true;
+        allow read: if canView(eventId);
         // 暱稱必須對應一份「屬於我」的 nicknames reservation 文件才能寫入，
         // 否則任何人都能直接覆寫成跟別人一樣的暱稱（見審查 H6：會冒名，且投票統計是用暱稱去重會被扭曲）。
         // reservation 一定要先獨立寫入、commit 成功後才能寫這裡（data.js 的 setNickname/createEvent 都遵守這個順序），
         // 因為這裡用 get() 檢查，看不到同一批次寫入裡還沒 commit 的 reservation。
+        // 新加入（resource == null）只在投票開放時允許（管理者例外，截止後新受邀的協辦仍要能加入）；已加入者改暱稱不受限，
+        // 避免截止／確定之後才有人加入而改動「全員 OK」的判定與參與人數。
+        // 暱稱不可頭尾有空白、不可含零寬字元（避免造出看起來一樣的暱稱冒名）。
+        // 時間欄位必須是伺服器時間（joinedAt 建立時＝現在、之後不可變），避免被塞進非時間值讓頁面讀取失敗。
         allow write: if signedIn() && request.auth.uid == uid &&
+          (resource != null || isVotingOpen(eventId) || isAdmin(eventId)) &&
           request.resource.data.nickname is string &&
           request.resource.data.nickname.size() > 0 && request.resource.data.nickname.size() <= 20 &&
+          request.resource.data.nickname.matches('^\\S(.*\\S)?$') &&
+          !request.resource.data.nickname.matches('.*[\\x{200B}-\\x{200D}\\x{2060}\\x{FEFF}].*') &&
+          !request.resource.data.nickname.matches('^[\\x{00A0}\\x{3000}].*') &&
+          !request.resource.data.nickname.matches('.*[\\x{00A0}\\x{3000}]$') &&
+          request.resource.data.lastVisitAt == request.time &&
+          (resource == null ? request.resource.data.joinedAt == request.time
+                            : request.resource.data.joinedAt == resource.data.joinedAt) &&
           request.resource.data.keys().hasOnly(['nickname','joinedAt','lastVisitAt']) &&
           get(/databases/$(db)/documents/events/$(eventId)/nicknames/$(request.resource.data.nickname.lower())).data.uid == request.auth.uid;
       }

@@ -453,6 +453,11 @@ async function renderNew(hash) {
         '<textarea class="textarea" id="nf-desc" maxlength="500" placeholder="想跟大家說的話…">' + esc(prefill ? prefill.event.description : '') + '</textarea></div>' +
       '<div class="field"><label>投票截止時間（預設 7 天後晚上 8 點，清空代表不設限）</label>' +
         '<input class="input" id="nf-deadline" type="datetime-local" min="' + toLocalDateTimeInput(new Date()) + '" value="' + defaultDeadlineInput() + '"></div>' +
+      '<div class="field"><label>協辦（選填，每行或用逗號分隔一個 Google 信箱）</label>' +
+        '<textarea class="textarea" id="nf-coadmins" placeholder="friend1@gmail.com&#10;friend2@gmail.com"></textarea>' +
+        '<div class="hint">協辦用該 Google 帳號登入並設好暱稱後，自動取得管理權限，可新增候選日期與地點（不能刪主辦建立的選項）。</div></div>' +
+      '<div class="field"><label style="display:flex;gap:8px;align-items:center;cursor:pointer">' +
+        '<input type="checkbox" id="nf-lock"> 只能選主辦／協辦提供的日期與地點（參加者不能自己新增）</label></div>' +
     '</div>' +
     '<div><span class="section-label yellow">選日期</span>' +
       '<div class="card card-white"><div id="nf-cal"></div>' +
@@ -539,6 +544,8 @@ async function submitNew() {
     description: $('#nf-desc').value.trim(),
     dates: dates, places: places,
     deadline: dlVal ? new Date(dlVal).toISOString() : '',
+    lockOptions: $('#nf-lock').checked,
+    coAdminEmails: $('#nf-coadmins').value.split(/[\s,;，；]+/).filter(Boolean),
   };
   const btn = $('#nf-submit');
   btn.disabled = true; btn.textContent = '建立中…';
@@ -679,6 +686,12 @@ function leadingMessage(data) {
   if (best.allOk) return fmtMD(best.date) + ' 目前全員都可以，領先中！';
   return fmtMD(best.date) + ' 目前 ' + best.voterCount + ' 人可以，領先中！';
 }
+/** 鎖定選項時，只有主辦／協辦可以新增候選日期與地點 */
+function canProposeOptions(data) {
+  if (!data.event.lockOptions) return true;
+  const role = data.me ? data.me.role : 'guest';
+  return role === 'owner' || role === 'coadmin';
+}
 function dateSectionHtml(data) {
   const marked = {};
   const mineDates = {};
@@ -690,7 +703,7 @@ function dateSectionHtml(data) {
   return '<div><span class="section-label yellow">選日期</span>' +
     '<div class="card card-white">' +
     calendarHeaderHtml(State.calWeekOffset, true) +
-    calendarHtml(marked, { readonly: false, pickAny: data.votingOpen }, State.calWeekOffset) +
+    calendarHtml(marked, { readonly: false, pickAny: data.votingOpen && canProposeOptions(data) }, State.calWeekOffset) +
     slotPanelHtml(data) +
     calLegendHtml() +
     (lead ? '<div class="cal-news">' + esc(lead) + '</div>' : '') +
@@ -702,6 +715,9 @@ function slotPanelHtml(data) {
   const opts = data.options.dates.filter(function (o) { return o.date === d; });
   if (!opts.length) {
     if (!data.votingOpen) return '';
+    if (!canProposeOptions(data)) {
+      return '<div class="slot-panel"><h4>' + fmtMD(d) + '</h4><p class="hint">這天不是候選日期（主辦已限定可選的日期）。</p></div>';
+    }
     return '<div class="slot-panel"><h4>' + fmtMD(d) + '</h4>' +
       '<p class="hint">這天還不是候選日期。覺得這天不錯？</p>' +
       '<button class="btn btn-sm btn-yellow mt8" onclick="App.proposeDate(\'' + d + '\')">＋ 新增這天為候選</button></div>';
@@ -736,8 +752,8 @@ function placeSectionHtml(data) {
       '<button class="btn btn-sm place-vote-btn' + (voted ? ' voted' : '') + '" data-oid="' + esc(p.optionId) + '"' +
       (!data.votingOpen ? ' disabled' : '') + '>' + (voted ? '我可以 ✓' : '我可以') + '</button></div>';
   }).join('');
-  const addBtn = data.votingOpen
-    ? '<div class="text-center mt8"><button class="btn btn-pink" onclick="App.addPlaceModal()">＋ 新增候選地點</button></div>' : '';
+  const addBtn = data.votingOpen && canProposeOptions(data)
+    ?'<div class="text-center mt8"><button class="btn btn-pink" onclick="App.addPlaceModal()">＋ 新增候選地點</button></div>' : '';
   return '<div><span class="section-label mint">選地點</span><div class="card card-white">' +
     (cards || '<div class="empty-state">還沒有候選地點</div>') + addBtn + '</div></div>';
 }
@@ -1136,6 +1152,8 @@ function renderAdminOwnerArea(data, detail) {
     '<div class="card admin-section"><h3>⚙️ 活動設定</h3>' +
     '<div class="field"><label>活動名稱</label><input class="input" id="adm-title" maxlength="50" value="' + esc(ev.title) + '"></div>' +
     '<div class="field"><label>說明文字</label><textarea class="textarea" id="adm-desc" maxlength="500">' + esc(ev.description) + '</textarea></div>' +
+    '<div class="field"><label style="display:flex;gap:8px;align-items:center;cursor:pointer">' +
+      '<input type="checkbox" id="adm-lock"' + (ev.lockOptions ? ' checked' : '') + '> 只能選主辦／協辦提供的日期與地點</label></div>' +
     '<button class="btn btn-sm btn-yellow" onclick="App.saveEventSettings()">儲存設定</button></div>' +
 
     '<div class="card admin-section"><h3>⏰ 投票截止時間</h3>' +
@@ -1209,7 +1227,7 @@ function adminAddDate() {
 }
 async function saveEventSettings() {
   try {
-    await Data.updateEvent(State.eventId, { title: $('#adm-title').value, description: $('#adm-desc').value });
+    await Data.updateEvent(State.eventId, { title: $('#adm-title').value, description: $('#adm-desc').value, lockOptions: $('#adm-lock').checked });
     toast('設定已儲存', 'ok'); reloadAdmin();
   } catch (e) { toast(errMsg(e), 'err'); }
 }

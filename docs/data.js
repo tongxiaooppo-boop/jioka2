@@ -20,12 +20,14 @@ function genId(len) {
 const EVENT_ID_LEN = 8;
 const EVENT_TYPES = ['一日遊', '聚餐', '聚會'];
 
-function tsToIso(ts) { return ts ? ts.toDate().toISOString() : null; }
+// 防禦：資料庫裡的時間欄位若被寫成非 Timestamp（規則目前不檢查型別），不要讓整個頁面載入失敗
+function tsToIso(ts) { return ts && typeof ts.toDate === 'function' ? ts.toDate().toISOString() : null; }
 function dateInputToTs(v) { return v ? Timestamp.fromDate(new Date(v)) : null; }
 function nickKey(nickname) { return String(nickname || '').trim().toLowerCase(); }
 /** 暱稱同時是 Firestore doc id（events/{id}/nicknames/{暱稱}），不能含 '/'，也不能整份是 '.' 或 '..' */
 function isValidNicknameText(n) {
   if (!n || n.length > 20 || n.indexOf('/') >= 0) return false;
+  if (/[​-‍⁠﻿]/.test(n)) return false; // 零寬字元：會造出看起來一樣的暱稱
   const key = nickKey(n);
   return key !== '.' && key !== '..';
 }
@@ -55,7 +57,13 @@ function safeHttpUrl(v) {
 // ===================== 活動查詢 =====================
 export async function getEventPayload(eventId, currentUser) {
   const evRef = doc(db, 'events', eventId);
-  const evSnap = await getDoc(evRef);
+  let evSnap;
+  try { evSnap = await getDoc(evRef); }
+  catch (e) {
+    // 已軟刪除的活動，規則只放行管理者讀取，其他人會是 permission-denied，對使用者來說等同「找不到」
+    if (e && e.code === 'permission-denied') fail('EVENT_NOT_FOUND', '找不到這場活動（可能已被刪除）');
+    throw e;
+  }
   if (!evSnap.exists() || evSnap.data().status === 'deleted') fail('EVENT_NOT_FOUND', '找不到這場活動（可能已被刪除）');
   const ev = evSnap.data();
 
@@ -215,6 +223,7 @@ function buildPayload(eventId, ev, optionsSnap, votesSnap, participantsSnap, com
       adminNickname: nickOf[ev.ownerUid] || '主揪',
       participantCount: totalP, createdAt: tsToIso(ev.createdAt),
       ownerUid: ev.ownerUid, coAdminUids: ev.coAdminUids || [],
+      lockOptions: ev.lockOptions === true,
     },
     options: { dates: dateOpts, places: placeOpts },
     stats: { dates: dateStats, places: placeStats },
@@ -235,10 +244,21 @@ export async function createEvent(user, params) {
   const dates = params.dates || [], places = params.places || [];
   if (!dates.length && !places.length) fail('BAD_REQUEST', '請至少新增一個候選日期或地點');
   if (params.deadline && new Date(params.deadline).getTime() <= Date.now()) fail('BAD_REQUEST', '截止時間不能是過去的時間');
+  // 先驗證協辦 Email，避免活動建好才發現格式錯
+  const coAdminEmails = Array.from(new Set((params.coAdminEmails || []).map((e) => str(e).trim().toLowerCase()).filter(Boolean)));
+  coAdminEmails.forEach((em) => {
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) fail('BAD_REQUEST', 'Email 格式不正確：' + em);
+  });
+  if (coAdminEmails.length > 20) fail('BAD_REQUEST', '協辦最多 20 位');
 
   let eventId = genId(EVENT_ID_LEN), tries = 0;
   let evRef = doc(db, 'events', eventId);
-  while ((await getDoc(evRef)).exists()) {
+  // 撞到別人已軟刪除的活動時，規則會回 permission-denied，視同代碼已被使用，換一組
+  const codeTaken = async (ref) => {
+    try { return (await getDoc(ref)).exists(); }
+    catch (e) { if (e && e.code === 'permission-denied') return true; throw e; }
+  };
+  while (await codeTaken(evRef)) {
     if (++tries > 8) fail('INTERNAL', '產生活動代碼失敗，請再試一次');
     eventId = genId(EVENT_ID_LEN);
     evRef = doc(db, 'events', eventId);
@@ -249,11 +269,14 @@ export async function createEvent(user, params) {
     title, type: types.join(','), description, status: 'open',
     deadline: dateInputToTs(params.deadline), confirmedDateId: '', confirmedPlaceId: '',
     ownerUid: user.uid, coAdminUids: [], createdAt: serverTimestamp(),
+    lockOptions: !!params.lockOptions,
   });
   try {
     await setDoc(doc(db, 'events', eventId, 'private', 'roles'), {
       ownerEmail: user.email.toLowerCase(), coAdminEmails: [],
     });
+    // 協辦（次管理者）：roles 的建立規則要求 coAdminEmails 必須為空，所以建好後再用主揪權限補寫
+    if (coAdminEmails.length) await manageCoAdmins(eventId, coAdminEmails, []);
     const nickname = safeNickname(user.name, user.email, user.uid);
     // nicknames reservation 一定要先 commit，participants 的安全規則才會放行（見 firestore.rules 的說明）
     await setDoc(doc(db, 'events', eventId, 'nicknames', nickKey(nickname)), { uid: user.uid });
@@ -294,7 +317,12 @@ export async function createEvent(user, params) {
 
 export async function duplicateEvent(user, params) {
   const srcRef = doc(db, 'events', params.sourceEventId);
-  const srcSnap = await getDoc(srcRef);
+  let srcSnap;
+  try { srcSnap = await getDoc(srcRef); }
+  catch (e) {
+    if (e && e.code === 'permission-denied') fail('EVENT_NOT_FOUND', '找不到原活動');
+    throw e;
+  }
   if (!srcSnap.exists()) fail('EVENT_NOT_FOUND', '找不到原活動');
   const src = srcSnap.data();
   const title = str(params.title).trim() || (str(src.title) + ' 再一攤');
@@ -305,7 +333,8 @@ export async function duplicateEvent(user, params) {
     .map((o) => ({ placeName: str(o.placeName), mapLink: str(o.mapLink) }));
   return createEvent(user, {
     title, types: str(src.type).split(',').map((s) => s.trim()).filter(Boolean),
-    description: str(src.description), dates: params.dates || [], places, deadline: '',
+    description: str(src.description), dates: params.dates || [], places, deadline: params.deadline || '',
+    lockOptions: params.lockOptions, coAdminEmails: params.coAdminEmails || [],
   });
 }
 
@@ -321,7 +350,7 @@ export async function checkNickname(eventId, myUid, nickname) {
 export async function setNickname(eventId, user, nickname) {
   const nickname2 = str(nickname).trim();
   if (!nickname2 || nickname2.length > 20) fail('BAD_REQUEST', '暱稱必填（20 字內）');
-  if (!isValidNicknameText(nickname2)) fail('BAD_REQUEST', '暱稱不能包含「/」，也不能是「.」或「..」');
+  if (!isValidNicknameText(nickname2)) fail('BAD_REQUEST', '暱稱不能包含「/」或零寬字元，也不能是「.」或「..」');
   const newKey = nickKey(nickname2);
   const pRef = doc(db, 'events', eventId, 'participants', user.uid);
   const newNickRef = doc(db, 'events', eventId, 'nicknames', newKey);
@@ -450,11 +479,17 @@ export async function listMyEvents(user) {
 
   const joinedIds = joinedIdxSnap.docs.map((d) => d.id);
   const joinedRaw = await Promise.all(joinedIds.map(async (id) => {
-    const evSnap = await getDoc(doc(db, 'events', id));
-    if (!evSnap.exists() || evSnap.data().status === 'deleted') return null;
-    const ev = evSnap.data();
-    if (ev.ownerUid === user.uid || (ev.coAdminUids || []).indexOf(user.uid) >= 0) return null; // 已在上面列過
-    return withCount(id, ev);
+    try {
+      const evSnap = await getDoc(doc(db, 'events', id));
+      if (!evSnap.exists() || evSnap.data().status === 'deleted') return null;
+      const ev = evSnap.data();
+      if (ev.ownerUid === user.uid || (ev.coAdminUids || []).indexOf(user.uid) >= 0) return null; // 已在上面列過
+      return await withCount(id, ev);
+    } catch (e) {
+      // 已被刪除的活動規則會擋讀取（permission-denied），略過這筆，不要讓整份紀錄載入失敗
+      if (e && e.code === 'permission-denied') return null;
+      throw e;
+    }
   }));
   const joined = joinedRaw.filter(Boolean).sort((a, b) => str(b.createdAt).localeCompare(str(a.createdAt)));
   return { owned, coadmin, joined };
@@ -507,6 +542,7 @@ export async function updateEvent(eventId, patch) {
   }
   if (patch.description !== undefined) p.description = str(patch.description).trim().substring(0, 500);
   if (patch.types !== undefined) p.type = (patch.types || []).filter((t) => EVENT_TYPES.indexOf(t) >= 0).join(',');
+  if (patch.lockOptions !== undefined) p.lockOptions = !!patch.lockOptions;
   await updateDoc(doc(db, 'events', eventId), p);
   return { updated: true };
 }
@@ -584,7 +620,9 @@ export async function exportCsv(eventId, eventTitle) {
  * 不再對任何一個集合另外呼叫 getDocs()——SDK 已經把完整內容送到手上了，
  * 重新整包重抓只會讓一次投票變成所有在線訪客各自重讀全部文件（見審查 M-A）。
  */
-export function subscribeEvent(eventId, currentUser, onChange, onError) {
+export function subscribeEvent(eventId, currentUser, onChange, onErrorRaw) {
+  // 活動被軟刪除後，非管理者的讀取會變成 permission-denied，視同「活動已刪除」
+  const onError = onErrorRaw ? (e) => onErrorRaw(e && e.code === 'permission-denied' ? new Error('EVENT_NOT_FOUND') : e) : null;
   const cache = { ev: null, options: null, votes: null, participants: null, comments: null };
   let timer = null;
   const rebuild = () => {
