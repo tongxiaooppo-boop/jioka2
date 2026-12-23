@@ -456,7 +456,7 @@ async function renderNew(hash) {
       '<div class="field"><label>協辦（選填，每行或用逗號分隔一個 Google 信箱）</label>' +
         '<textarea class="textarea" id="nf-coadmins" placeholder="friend1@gmail.com&#10;friend2@gmail.com"></textarea>' +
         '<div class="hint">協辦用該 Google 帳號登入並設好暱稱後，自動取得管理權限，可新增候選日期與地點（不能刪主辦建立的選項）。</div></div>' +
-      '<div class="field"><label style="display:flex;gap:8px;align-items:center;cursor:pointer">' +
+      '<div class="field"><label class="check-label">' +
         '<input type="checkbox" id="nf-lock"> 只能選主辦／協辦提供的日期與地點（參加者不能自己新增）</label></div>' +
     '</div>' +
     '<div><span class="section-label yellow">選日期</span>' +
@@ -493,7 +493,7 @@ function addPlaceRow(name, link) {
     '<input class="input mb8 place-name-input" maxlength="50" placeholder="地點名稱，例如：貓空茶屋" value="' + esc(name || '') + '">' +
     '<div class="comment-input-row">' +
       '<input class="input place-link-input" placeholder="Google Map 連結（可留空）" value="' + esc(link || '') + '">' +
-      '<button class="btn btn-sm btn-white place-del-btn">✕</button>' +
+      '<button class="btn btn-sm btn-white place-del-btn" aria-label="移除這個地點">✕</button>' +
     '</div>';
   row.querySelector('.place-del-btn').onclick = function () {
     if (document.querySelectorAll('.place-row').length > 1) row.remove();
@@ -517,7 +517,7 @@ function renderNewPicked() {
   area.innerHTML = '<div class="chip-row">' + dates.map(function (d) {
     return NewForm.dateSlots[d].map(function (s) {
       return '<span class="chip on">' + fmtMD(d) + ' ' + esc(s) +
-        ' <b class="new-slot-del-btn" style="cursor:pointer" data-date="' + esc(d) + '" data-slot="' + esc(s) + '">✕</b></span>';
+        ' <button type="button" class="chip-del new-slot-del-btn" aria-label="移除這個時段" data-date="' + esc(d) + '" data-slot="' + esc(s) + '">✕</button></span>';
     }).join('');
   }).join('') + '</div>';
   document.querySelectorAll('.new-slot-del-btn').forEach(function (btn) {
@@ -1121,15 +1121,15 @@ function renderAdminMain(data, detail) {
   html += data.options.dates.length ? '<div class="chip-row mb8">' + data.options.dates.map(function (o) {
     const canDel = isOwner || o.createdByUid !== ev.ownerUid;
     return '<span class="chip" style="cursor:default">' + fmtMD(o.date) + ' ' + esc(o.timeSlot) +
-      ' <small style="color:#777">by ' + esc(o.createdBy) + '</small>' +
-      (canDel ? ' <b class="opt-del-btn" style="cursor:pointer" data-oid="' + esc(o.optionId) + '">✕</b>' : '') + '</span>';
+      ' <small>by ' + esc(o.createdBy) + '</small>' +
+      (canDel ? ' <button type="button" class="chip-del opt-del-btn" aria-label="刪除這個選項" data-oid="' + esc(o.optionId) + '">✕</button>' : '') + '</span>';
   }).join('') + '</div>' : '<div class="empty-state">無</div>';
   html += '<p class="hint mb8">候選地點：</p>';
   html += data.options.places.length ? '<div class="chip-row mb8">' + data.options.places.map(function (o) {
     const canDel = isOwner || o.createdByUid !== ev.ownerUid;
     return '<span class="chip" style="cursor:default">' + esc(o.placeName) +
-      ' <small style="color:#777">by ' + esc(o.createdBy) + '</small>' +
-      (canDel ? ' <b class="opt-del-btn" style="cursor:pointer" data-oid="' + esc(o.optionId) + '">✕</b>' : '') + '</span>';
+      ' <small>by ' + esc(o.createdBy) + '</small>' +
+      (canDel ? ' <button type="button" class="chip-del opt-del-btn" aria-label="刪除這個選項" data-oid="' + esc(o.optionId) + '">✕</button>' : '') + '</span>';
   }).join('') + '</div>' : '<div class="empty-state">無</div>';
   html += '<div class="gap8"><button class="btn btn-sm btn-yellow" onclick="App.adminAddDate()">＋ 新增日期</button>' +
     '<button class="btn btn-sm btn-mint" onclick="App.addPlaceModal(true)">＋ 新增地點</button></div>';
@@ -1152,7 +1152,7 @@ function renderAdminOwnerArea(data, detail) {
     '<div class="card admin-section"><h3>⚙️ 活動設定</h3>' +
     '<div class="field"><label>活動名稱</label><input class="input" id="adm-title" maxlength="50" value="' + esc(ev.title) + '"></div>' +
     '<div class="field"><label>說明文字</label><textarea class="textarea" id="adm-desc" maxlength="500">' + esc(ev.description) + '</textarea></div>' +
-    '<div class="field"><label style="display:flex;gap:8px;align-items:center;cursor:pointer">' +
+    '<div class="field"><label class="check-label">' +
       '<input type="checkbox" id="adm-lock"' + (ev.lockOptions ? ' checked' : '') + '> 只能選主辦／協辦提供的日期與地點</label></div>' +
     '<button class="btn btn-sm btn-yellow" onclick="App.saveEventSettings()">儲存設定</button></div>' +
 
@@ -1170,7 +1170,7 @@ function renderAdminOwnerArea(data, detail) {
     '<div class="chip-row mt8">' +
     (detail.coAdminEmails.length ? detail.coAdminEmails.map(function (e) {
       return '<span class="chip" style="cursor:default">' + esc(e) +
-        ' <b class="coadmin-del-btn" style="cursor:pointer" data-email="' + esc(e) + '">✕</b></span>';
+        ' <button type="button" class="chip-del coadmin-del-btn" aria-label="移除這位次管理者" data-email="' + esc(e) + '">✕</button></span>';
     }).join('') : '<span class="hint">尚未指定</span>') + '</div></div>';
 
   const dateOpts = data.options.dates.map(function (o) {
@@ -1341,8 +1341,10 @@ const App = {
 window.App = App;
 
 // ===================== 啟動 =====================
-window.addEventListener('hashchange', route);
+const IN_DESK_SHELL = document.documentElement.classList.contains('desk'); // 電腦外層只放手機框（desk.js），App 在框裡的 iframe 才啟動
+if (!IN_DESK_SHELL) window.addEventListener('hashchange', route);
 window.addEventListener('load', function () {
+  if (IN_DESK_SHELL) return;
   Auth.init();
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden && State.eventData && location.hash.indexOf('#/e/') === 0 && location.hash.indexOf('/admin') < 0) {
