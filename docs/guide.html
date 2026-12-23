@@ -157,7 +157,7 @@
     <a href="#step-e" data-nav>E · GitHub Pages</a>
     <a href="#verify" data-nav>驗收測試清單</a>
     <span class="group-label">使用手冊</span>
-    <a href="#roles" data-nav>主揪 / 參與者 / 次管理者</a>
+    <a href="#roles" data-nav>主揪 / 參與者 / 協辦</a>
     <a href="#data-model" data-nav>資料放在哪些集合</a>
     <span class="group-label">疑難排解</span>
     <a href="#faq" data-nav>常見問題</a>
@@ -292,7 +292,7 @@ firebase deploy --only firestore:rules</pre>
             <li>首頁「🎉 發起揪咖」→ 登入 → 填名稱、類型、說明、截止時間（預設帶入 7 天後晚上 8 點，可清空代表不設限）</li>
             <li>月曆點日期 → 勾時段（可複選/自訂）；填地點名稱 + Map 連結，可加多個</li>
             <li>送出後把連結丟 LINE 群組（Modal 內建 LINE 分享）</li>
-            <li>管理後台可以：看明細、刪留言/選項、延長或提前結束投票、指定次管理者、標記最終方案、下載 CSV</li>
+            <li>管理後台可以：看明細、刪留言/選項、延長或提前結束投票、指定協辦、標記最終方案、下載 CSV</li>
           </ol>
         </div>
         <div class="role-card">
@@ -308,7 +308,7 @@ firebase deploy --only firestore:rules</pre>
           <p style="margin:0;font-size:14px;color:var(--ink-soft)">月曆固定顯示「這週日～往後 5 週」，今天以前的日子一律不能選（灰色）。想選更遠的日期，用月曆上方「‹ 往前一週」「往後一週 ›」一週一週捲動，不會整批跳一個月。</p>
         </div>
         <div class="role-card coadmin">
-          <div class="role-title">🤝 次管理者</div>
+          <div class="role-title">🤝 協辦</div>
           <ul>
             <li>由主揪在後台輸入 Gmail 指定；對方就算還沒登入過也能先加，等他第一次用該帳號打開活動時自動生效</li>
             <li>能新增候選日期/地點、刪除留言、查看投票明細；不能改主揪已建立的選項與活動設定</li>
@@ -325,7 +325,7 @@ firebase deploy --only firestore:rules</pre>
           <thead><tr><th>路徑</th><th>存什麼</th><th>備註</th></tr></thead>
           <tbody>
             <tr><td>events/{id}</td><td>活動主檔（公開欄位）：標題、類型、截止時間、最終方案、ownerUid</td><td><span class="pill open">open</span> / closed / confirmed / deleted（軟刪除）</td></tr>
-            <tr><td>events/{id}/private/roles</td><td>主揪/次管理者 Email 名單</td><td>只有主揪/次管理者讀得到</td></tr>
+            <tr><td>events/{id}/private/roles</td><td>主揪/協辦 Email 名單</td><td>只有主揪/協辦讀得到</td></tr>
             <tr><td>events/{id}/options/{oid}</td><td>候選日期＋時段 或 候選地點＋Map 連結</td><td>isDeleted 軟刪除</td></tr>
             <tr><td>events/{id}/votes/{uid}</td><td>某人在這場活動投的所有選項</td><td>doc id = uid，改票直接覆寫整份，不用鎖</td></tr>
             <tr><td>events/{id}/comments/{cid}</td><td>留言，可指向特定選項</td><td>僅 <span class="pill owner">管理者</span> 可刪（軟刪除）</td></tr>
@@ -367,7 +367,7 @@ firebase deploy --only firestore:rules</pre>
       </details>
       <details>
         <summary>GitHub repo 是公開的，別人會看到我朋友的揪團紀錄嗎？</summary>
-        <p>不會。repo 公開只會讓別人看到程式碼（含 <code class="inline">config.js</code> 裡的 <code class="inline">apiKey</code>，這個值設計上本來就可以公開，不是密碼）。實際的活動/投票資料存在 Firestore，規則裡沒有任何一條允許「列出全部活動」，只有活動的主揪/次管理者能查到自己相關的活動列表，其他人必須拿到那場活動專屬的 8 碼連結才看得到內容。</p>
+        <p>不會。repo 公開只會讓別人看到程式碼（含 <code class="inline">config.js</code> 裡的 <code class="inline">apiKey</code>，這個值設計上本來就可以公開，不是密碼）。實際的活動/投票資料存在 Firestore，規則裡沒有任何一條允許「列出全部活動」，只有活動的主揪/協辦能查到自己相關的活動列表，其他人必須拿到那場活動專屬的 8 碼連結才看得到內容。</p>
       </details>
     </section>
 
@@ -377,7 +377,7 @@ firebase deploy --only firestore:rules</pre>
         <ul style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px;font-size:14.5px">
           <li>登入採 Firebase Authentication + Google 提供者，只取 Email 與顯示名稱，不存密碼；Google ID token 由 Firebase 後端驗證，前端不用自己驗</li>
           <li>公開可讀的活動資料（給任何持有連結的人看）完全不含任何人的 Email，只有暱稱</li>
-          <li>Email 只存在 <code class="inline">private/roles</code>（管理者名單）與 <code class="inline">participantsPrivate</code>（每人的 Email），只有主揪/次管理者、以及本人自己讀得到</li>
+          <li>Email 只存在 <code class="inline">private/roles</code>（管理者名單）與 <code class="inline">participantsPrivate</code>（每人的 Email），只有主揪/協辦、以及本人自己讀得到</li>
           <li>沒有後端伺服器，所有資料存取規則寫在 <code class="inline">firestore.rules</code>，是整個系統唯一的安全邊界，改動請小心測試</li>
           <li>上線前 <code class="inline">firestore.rules</code> / <code class="inline">docs/data.js</code> / <code class="inline">docs/app.js</code> 經過兩輪獨立審查（找出並修掉 XSS、權限繞過、暱稱唯一性沒綁定等問題），細節不在這裡重複，改動這幾個檔案時建議重新走一次審查而不是憑印象</li>
         </ul>
